@@ -1,30 +1,34 @@
-# Threat Model: Secure File Encryption & Management System
+# Threat Model: secure_files
 
-**Methodology:** Threats are evaluated across Authentication, Key Management, and File Handling domains.
+**Attackers:** someone with a copy of the disk, another local user, hostile input, tampering on disk.
 
-## 1. Authentication & Password Handling
+| ID | Threat | Mitigation | Status |
+|---|---|---|---|
+| AUTH-01 | Password guessing | salted Argon2id hash (`crypto_pwhash_str`, 256 MiB per guess) verified before any key is derived; passwords of 15 to 254 bytes | Done |
+| AUTH-02 | Secrets left in memory | keys, stream state and plaintext buffers in locked memory (`sodium_mlock`; the tool stops if locking fails), wiped after use; stack cleared after Argon2id (`sodium_stackzero`); core dumps disabled (`setrlimit`); unbuffered stdin | Done |
+| AUTH-03 | Profile tampering | authenticated encryption | Done |
+| AUTH-04 | Acting as another user | `--user` must equal your login | Done |
+| KEY-01 | Nonce or key reuse | random nonces, one key per file | Done |
+| KEY-02 | Data left after delete | per-file key in its own `.key` file; `shred` overwrites both files with random bytes, then unlinks them; a failed `decrypt` overwrites its partial output before removing it | Done |
+| KEY-03 | Ciphertext tampering | tag per chunk, order and end checked | Done |
+| KEY-04 | Swapped key file | key bound to its file ID | Done |
+| FILE-01 | Path traversal | relative paths only, no `..`, `realpath` check on the parent folder; paths into `.secure_files/` or to the log are refused, and `encrypt` refuses files with other hard links and its own program file | Done |
+| FILE-02 | Check-then-use races | `O_NOFOLLOW` + `fstat` on the open fd; outputs opened with `O_EXCL` | Done |
+| FILE-03 | Huge or special files | 64 KiB chunks and a 1 GiB limit | Done |
+| ACC-01 | Other users' access | `--user` must equal your login name, files must be owned by you, `0700`/`0600` | Done |
+| INJ-01 | Command injection | the tool never calls a shell or `exec`; user names are allowlisted; control characters are rejected | Done |
+| LOG-01 | Secrets or forged lines in the log | fixed fields from validated values, no passwords/keys/paths, `0600`, `O_NOFOLLOW` | Done |
+| ERR-01 | Errors leak details | the screen only says `operation failed`; details go to the log | Done |
 
-| ID | Threat | Attack Vector | Risk | Architectural Mitigation | 
-| :--- | :--- | :--- | :--- | :--- | 
-| **AUTH-01** | **Offline Brute Force** | Attacker steals `users.json` and uses GPU clusters to brute-force passwords. | **High** | **Argon2id:** Passwords are never stored. Tuned memory/time parameters make GPU scaling financially infeasible. | 
-| **AUTH-02** | **Memory Scraping** | Attacker dumps system RAM/swap to recover plaintext passwords or the MEK. | **High** | **Strict Zeroization:** Rust’s `secrecy` crate immediately zeroizes passwords, KEK, and MEK from RAM upon scope exit. | 
-| **AUTH-03** | **Metadata Tampering** | Attacker edits `users.json` to bypass auth or alter user metadata. | **Medium** | **AEAD Validation:** `users.json` key payloads use XChaCha20-Poly1305. Alterations invalidate the MAC, securely aborting execution. | 
-
-## 2. Key Management & Cryptography
-
-| ID | Threat | Attack Vector | Risk | Architectural Mitigation | 
-| :--- | :--- | :--- | :--- | :--- | 
-| **KEY-01** | **Nonce Reuse** | Using the same nonce twice allows attackers to XOR ciphertexts and recover plaintext. | **Critical** | **XChaCha20:** 192-bit extended nonce space combined with CSPRNG makes collision probability mathematically negligible. | 
-| **KEY-02** | **Data Remanence** | Standard OS file deletion leaves recoverable ciphertext on the physical disk. | **Medium** | **Crypto-Shredding:** Unique Per-File DEKs. Overwriting/truncating the 72-byte header destroys the DEK, permanently rendering remaining data useless. | 
-| **KEY-03** | **Ciphertext Malleability** | Attacker alters encrypted file bytes on disk to manipulate logic upon decryption. | **High** | **Poly1305 Tag:** Verified during decryption prior to disk writes, completely neutralizing chosen-ciphertext attacks. | 
-
-## 3. File Handling & System Interaction
-
-| ID | Threat | Attack Vector | Risk | Architectural Mitigation | 
-| :--- | :--- | :--- | :--- | :--- | 
-| **FILE-01** | **Path Traversal** | Attacker inputs malicious paths (e.g., `../../../etc/shadow`) to overwrite OS files. | **Critical** | **Input Canonicalization:** Strict resolution of absolute paths. Symlinks pointing outside authorized directories are rejected. | 
-| **FILE-02** | **TOCTOU Race Condition** | Attacker swaps a legitimate file with a malicious symlink between path validation and execution. | **High** | **File Descriptor Locking:** Validate file properties (e.g., symlink status) directly on the open file descriptor handle, bypassing path-based races. | 
-| **FILE-03** | **Memory Exhaustion (DoS)** | Encrypting large files (e.g., 100GB) entirely in RAM triggers the OS OOM killer. | **Low** | **Chunked Streaming:** Process I/O in fixed 4MB blocks. Memory footprint remains small and constant regardless of file size. | 
-
-## 4. Out of Scope (Accepted Risks)
-* **OS-Level Compromise:** Root access, kernel keyloggers, or modified binaries (Evil Maid attacks). Mitigations require hardware layers (Secure Boot) and Full Disk Encryption (LUKS/BitLocker) outside application scope.
+**Accepted risks:**
+- root or malware attackers
+- no lockout on password tries
+- two rare error exits (the repeat-password read fails at `init`, or Argon2id runs out of memory) skip wiping the
+  password; that memory is locked, never dumped, and released when the process exits
+- losing the key store means losing the files
+- overwriting does not reliably erase data on SSDs or journaling/CoW filesystems
+- libsodium's 256 MiB Argon2id work area is not locked, so it can reach swap
+- new passwords are not checked against a breached-password blocklist, which NIST SP 800-63B-4 requires;
+  length is counted in bytes, not characters
+- only the working folder is checked for group/other write access, so a subfolder others can write
+  reopens the check-then-overwrite race
