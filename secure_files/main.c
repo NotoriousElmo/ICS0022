@@ -522,6 +522,7 @@ static void load_master_key(const char *const username, unsigned char *const mas
     read_password("Enter password: ", password, sizeof password);
 
     if (crypto_pwhash_str_verify((char *)profile, password, strlen(password)) != 0) {
+        sodium_munlock(password, sizeof password);  // zeroes the buffer before unlocking it
         shutdown("wrong password or corrupted profile");
     }
 
