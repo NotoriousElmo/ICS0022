@@ -4,7 +4,7 @@
 
 | ID | Threat | Mitigation | Status |
 |---|---|---|---|
-| AUTH-01 | Password guessing | Argon2id (256 MiB per guess), salt, 12+ characters | Done |
+| AUTH-01 | Password guessing | salted Argon2id hash (`crypto_pwhash_str`, 256 MiB per guess) verified before any key is derived; passwords of 15 to 254 bytes | Done |
 | AUTH-02 | Secrets left in memory | keys, stream state and plaintext buffers in locked memory (`sodium_mlock`; the tool stops if locking fails), wiped after use; stack cleared after Argon2id (`sodium_stackzero`); core dumps disabled (`setrlimit`); unbuffered stdin | Done |
 | AUTH-03 | Profile tampering | authenticated encryption | Done |
 | AUTH-04 | Acting as another user | `--user` must equal your login | Done |
@@ -28,3 +28,7 @@
 - losing the key store means losing the files
 - overwriting does not reliably erase data on SSDs or journaling/CoW filesystems
 - libsodium's 256 MiB Argon2id work area is not locked, so it can reach swap
+- new passwords are not checked against a breached-password blocklist, which NIST SP 800-63B-4 requires;
+  length is counted in bytes, not characters
+- only the working folder is checked for group/other write access, so a subfolder others can write
+  reopens the check-then-overwrite race
